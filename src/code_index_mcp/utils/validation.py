@@ -61,7 +61,14 @@ class ValidationHelper:
         real_full_path = os.path.realpath(full_path)
         real_base_path = os.path.realpath(base_path)
 
-        if not real_full_path.startswith(real_base_path):
+        # Compare whole path components: a plain string prefix check would
+        # accept a sibling such as "<base>_other" reached through a symlink.
+        try:
+            inside = os.path.commonpath([real_base_path, real_full_path]) == real_base_path
+        except ValueError:
+            # Paths on different drives (Windows) cannot share a common path
+            inside = False
+        if not inside:
             return "Access denied. File path must be within project directory."
 
         return None
