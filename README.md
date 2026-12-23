@@ -121,7 +121,7 @@ uvx code-index-mcp --transport streamable-http --port 8000 \
   directory the server's user can read, and the server prints a warning when it starts.
 - **There is no login:** do not expose the port to untrusted networks. With Docker, publish it to
   the local machine only, for example `-p 127.0.0.1:8000:8000`.
-- **Address:** clients must connect to `localhost`, `127.0.0.1` or `[::1]`. Requests that use another
+- **Address:** clients must connect to `localhost` or `127.0.0.1`. Requests that use another
   host name or IP address are refused with HTTP 421.
 
 ## Typical Use Cases
