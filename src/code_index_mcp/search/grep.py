@@ -2,13 +2,75 @@
 Search Strategy for standard grep
 """
 import os
+import re
 import shutil
 import subprocess
 from typing import Dict, List, Optional, Tuple
 
-from .base import SearchStrategy, parse_search_output, create_word_boundary_pattern
+from .base import SearchResults, SearchStrategy, create_word_boundary_pattern
 
 FALLBACK_EXCLUDE_DIRS = ['.git', 'node_modules', '__pycache__', '.venv', 'venv']
+
+# What follows the NUL after a file name: git grep (since 1.7.1) ends the line number and the
+# column number, if configured, with NUL too; grep uses ":" for matches, "-" for context lines.
+_LINE_AFTER_NAME = re.compile(rb'(\d+)(?:[:-]|\0(?:\d+\0)?)([^\n]*)\n?')
+
+# Longest file name the parser considers, in bytes (PATH_MAX on Linux)
+_MAX_NAME_LENGTH = 4096
+
+
+def parse_null_separated_output(
+    output: bytes,
+    base_path: str
+) -> Dict[str, List[Tuple[int, str]]]:
+    """
+    Parse the output of "git grep -n -z" or "grep -n --null".
+
+    Lines that cannot be assigned to an existing file inside base_path are left out.
+    """
+    results = SearchResults(base_path)
+    paths: Dict[bytes, Optional[str]] = {}
+    position = 0
+    while position < len(output):
+        name_end = output.find(b'\0', position)
+        if name_end < 0:
+            break
+        line = _LINE_AFTER_NAME.match(output, name_end + 1)
+        if line is None:
+            break
+        reported = output[position:name_end]
+        if reported not in paths:
+            paths[reported] = _find_reported_file(reported, results, base_path)
+        path = paths[reported]
+        if path is not None:
+            content = line.group(2).removesuffix(b'\r').decode('utf-8', 'replace')
+            results.add(path, int(line.group(1)), content)
+        position = line.end()
+    return results.matches
+
+
+def _find_reported_file(text: bytes, results: SearchResults, base_path: str) -> Optional[str]:
+    """
+    Return the file named at the end of text, or None if it is missing or may be outside.
+
+    Group separators and binary file notices are whole lines in front of the name. The
+    name can contain newlines as well, so every reading that names a file has to be inside.
+    """
+    found = None
+    start = len(text)
+    while start > 0:
+        start = text.rfind(b'\n', 0, start - 1) + 1
+        if len(text) - start > _MAX_NAME_LENGTH:
+            break
+        try:
+            path = os.fsdecode(text[start:])
+        except UnicodeDecodeError:
+            continue
+        if os.path.lexists(os.path.join(base_path, path)):
+            if results.is_outside(path):
+                return None
+            found = found or path
+    return found
 
 
 class GrepStrategy(SearchStrategy):
@@ -78,9 +140,9 @@ class GrepStrategy(SearchStrategy):
         use_git = self._is_git_repo(base_path)
 
         if use_git:
-            cmd = ['git', 'grep', '-n']
+            cmd = ['git', 'grep', '-n', '-z', '--no-color']
         else:
-            cmd = ['grep', '-r', '-n']
+            cmd = ['grep', '-r', '-n', '--null', '--color=never']
 
         # Determine the effective search pattern and flags
         if regex:
@@ -128,19 +190,17 @@ class GrepStrategy(SearchStrategy):
             process = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
                 check=False,
                 cwd=base_path,
             )
 
             if process.returncode > 1:
                 raise RuntimeError(
-                    f"grep failed with exit code {process.returncode}: {process.stderr}"
+                    f"grep failed with exit code {process.returncode}: "
+                    f"{process.stderr.decode('utf-8', 'replace')}"
                 )
 
-            return parse_search_output(process.stdout, base_path)
+            return parse_null_separated_output(process.stdout, base_path)
 
         except FileNotFoundError:
             raise RuntimeError("'grep' not found. Please install it and ensure it's in your PATH.")
