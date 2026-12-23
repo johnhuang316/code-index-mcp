@@ -10,6 +10,7 @@ from typing import Dict, List, Optional, Tuple
 import pathspec
 
 from .base import SearchStrategy, create_word_boundary_pattern
+from ..path_containment import is_path_within, walk_project
 
 class BasicSearchStrategy(SearchStrategy):
     """
@@ -43,9 +44,9 @@ class BasicSearchStrategy(SearchStrategy):
         return fnmatch.fnmatch(filename, pattern)
 
     def _load_gitignore(self, base_path: str):
-        """Load .gitignore from base_path and return a PathSpec, or None if absent."""
+        """Return a PathSpec for base_path's .gitignore, or None without a readable one inside it."""
         gitignore_path = os.path.join(base_path, '.gitignore')
-        if os.path.exists(gitignore_path):
+        if os.path.isfile(gitignore_path) and is_path_within(gitignore_path, base_path):
             with open(gitignore_path, 'r') as f:
                 return pathspec.PathSpec.from_lines("gitwildmatch", f)
         return None
@@ -102,7 +103,7 @@ class BasicSearchStrategy(SearchStrategy):
         if exclude_patterns:
             user_spec = pathspec.PathSpec.from_lines("gitwildmatch", exclude_patterns)
 
-        for root, dirs, files in os.walk(base_path):
+        for root, dirs, files in walk_project(base_path):
             # Always skip .git directory
             dirs[:] = [d for d in dirs if d != '.git']
 
@@ -129,8 +130,6 @@ class BasicSearchStrategy(SearchStrategy):
                                 if rel_path not in results:
                                     results[rel_path] = []
                                 results[rel_path].append((line_num, content))
-                except (UnicodeDecodeError, PermissionError, OSError):
-                    continue
                 except Exception:
                     continue
         

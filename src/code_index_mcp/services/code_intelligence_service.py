@@ -14,7 +14,6 @@ from .base_service import BaseService
 # Configuration for get_symbol_body (conservative for stability)
 # Philosophy: Return minimal data reliably, use line numbers to drill down
 MAX_SYMBOL_LINES = 150  # max lines to return for a single symbol
-from ..tools.filesystem import FileSystemTool
 from ..indexing import get_index_manager
 
 logger = logging.getLogger(__name__)
@@ -27,10 +26,6 @@ class CodeIntelligenceService(BaseService):
     This service provides comprehensive code analysis using the optimized
     SQLite-backed deep index for fast LLM-friendly responses.
     """
-
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self._filesystem_tool = FileSystemTool()
 
     def analyze_file(self, file_path: str) -> Dict[str, Any]:
         """
@@ -123,7 +118,13 @@ class CodeIntelligenceService(BaseService):
                 - code: The actual source code of the symbol
                 - signature: The signature (if available)
                 - docstring: The docstring (if available)
+
+        Raises:
+            ValueError: If file path is invalid or outside the project
         """
+        # A saved index may list files that now lead outside the project
+        self._require_valid_file_path(file_path)
+
         # Get file summary from index
         index_manager = get_index_manager()
         summary = index_manager.get_file_summary(file_path)
@@ -177,12 +178,7 @@ class CodeIntelligenceService(BaseService):
 
         # Read the file content
         try:
-            # Resolve full path
-            if self.base_path:
-                full_path = os.path.join(self.base_path, file_path)
-            else:
-                full_path = file_path
-
+            full_path = os.path.join(self.base_path, file_path)
             with open(full_path, 'r', encoding='utf-8') as f:
                 lines = f.readlines()
 

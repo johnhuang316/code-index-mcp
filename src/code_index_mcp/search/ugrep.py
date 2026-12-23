@@ -61,7 +61,8 @@ class UgrepStrategy(SearchStrategy):
         if not self.is_available():
             return {"error": "ugrep (ug) command not found."}
 
-        cmd = ['ug', '-r', '--line-number', '--no-heading', '--ignore-files']
+        # --no-dereference overrides a .ugrep config file, which ug also loads from the project
+        cmd = ['ug', '-r', '--no-dereference', '--line-number', '--no-heading', '--ignore-files']
 
         if fuzzy:
             # ugrep has native fuzzy search support

@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..indexing.qualified_names import normalize_file_path
+from ..path_containment import is_link_outside, is_path_within
 
 
 def parse_search_output(
@@ -28,8 +29,11 @@ def parse_search_output(
 
     Returns:
         A dictionary where keys are file paths and values are lists of (line_number, line_content) tuples.
+        Files whose real target is outside base_path are left out.
     """
     results = {}
+    outside_paths = set()
+    directories_inside: Dict[str, bool] = {}
     # Normalize base_path to ensure consistent path separation
     normalized_base_path = os.path.normpath(base_path)
 
@@ -80,7 +84,17 @@ def parse_search_output(
             # Normalize path separators for consistency
             relative_path = normalize_file_path(relative_path)
 
+            # Some tools read linked files or directories, e.g. BusyBox grep and git grep
+            if relative_path in outside_paths:
+                continue
             if relative_path not in results:
+                full_path = os.path.join(base_path, file_path_abs)
+                directory = os.path.dirname(full_path)
+                if directory not in directories_inside:
+                    directories_inside[directory] = is_path_within(directory, base_path)
+                if not directories_inside[directory] or is_link_outside(full_path, base_path):
+                    outside_paths.add(relative_path)
+                    continue
                 results[relative_path] = []
             results[relative_path].append((line_number, content))
         except (ValueError, IndexError):

@@ -11,6 +11,7 @@ import fnmatch
 from typing import Optional, List
 
 from ..indexing.qualified_names import normalize_file_path
+from ..path_containment import is_path_within
 
 
 class ValidationHelper:
@@ -56,19 +57,9 @@ class ValidationHelper:
         if "..\\" in norm_path or "../" in norm_path or norm_path.startswith(".."):
             return f"Invalid file path: {file_path} (directory traversal not allowed)"
 
-        # Construct the full path and verify it's within the project bounds
-        full_path = os.path.join(base_path, norm_path)
-        real_full_path = os.path.realpath(full_path)
-        real_base_path = os.path.realpath(base_path)
-
-        # Compare whole path components: a plain string prefix check would
-        # accept a sibling such as "<base>_other" reached through a symlink.
-        try:
-            inside = os.path.commonpath([real_base_path, real_full_path]) == real_base_path
-        except ValueError:
-            # Paths on different drives (Windows) cannot share a common path
-            inside = False
-        if not inside:
+        # Check the path as callers open it: normalizing "link/.." away would
+        # hide that the file system follows the link before going up.
+        if not is_path_within(os.path.join(base_path, file_path), base_path):
             return "Access denied. File path must be within project directory."
 
         return None

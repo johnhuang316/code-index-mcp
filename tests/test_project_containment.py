@@ -226,6 +226,12 @@ def test_search_output_omits_files_outside_root(project):
     assert parse_search_output(output, str(project)) == {"./alias.py": [(2, "MARKER inside")]}
 
 
+@pytest.mark.skipif(os.name == "nt", reason="backslash is a path separator")
+def test_search_output_checks_path_as_reported_by_tool(project, outside):
+    _symlink(outside / "ext.py", project / "a\\b.py")
+    assert not parse_search_output("./a\\b.py:2:MARKER outside\n", str(project))
+
+
 @pytest.mark.parametrize(
     ("strategy", "flag"),
     [(RipgrepStrategy(), "--no-follow"), (UgrepStrategy(), "--no-dereference")],

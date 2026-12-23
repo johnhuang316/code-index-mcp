@@ -57,7 +57,8 @@ class RipgrepStrategy(SearchStrategy):
             regex: Enable regex pattern matching
             exclude_patterns: Additional glob patterns to exclude (e.g. ["logs/", "*.generated.ts"])
         """
-        cmd = ['rg', '--line-number', '--no-heading', '--color=never']
+        # --no-follow overrides a --follow set in the user's ripgrep config file
+        cmd = ['rg', '--line-number', '--no-heading', '--color=never', '--no-follow']
 
         if not case_sensitive:
             cmd.append('--ignore-case')
