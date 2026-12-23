@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 from abc import ABC, abstractmethod
+from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..indexing.qualified_names import normalize_file_path
@@ -32,10 +33,20 @@ def parse_search_output(
         Files whose real target is outside base_path are left out.
     """
     results = {}
-    outside_paths = set()
-    directories_inside: Dict[str, bool] = {}
     # Normalize base_path to ensure consistent path separation
     normalized_base_path = os.path.normpath(base_path)
+
+    @lru_cache(maxsize=None)
+    def is_directory_inside(directory: str) -> bool:
+        return is_path_within(directory, base_path)
+
+    @lru_cache(maxsize=None)
+    def is_file_outside(reported_path: str) -> bool:
+        full_path = os.path.join(base_path, reported_path)
+        return (
+            not is_directory_inside(os.path.dirname(full_path))
+            or is_link_outside(full_path, base_path)
+        )
 
     for line in output.strip().split('\n'):
         if not line.strip():
@@ -84,19 +95,10 @@ def parse_search_output(
             # Normalize path separators for consistency
             relative_path = normalize_file_path(relative_path)
 
-            # Some tools read linked files or directories, e.g. BusyBox grep and git grep
-            if relative_path in outside_paths:
+            # git grep reads a tracked directory even after it was replaced by a link
+            if is_file_outside(file_path_abs):
                 continue
-            if relative_path not in results:
-                full_path = os.path.join(base_path, file_path_abs)
-                directory = os.path.dirname(full_path)
-                if directory not in directories_inside:
-                    directories_inside[directory] = is_path_within(directory, base_path)
-                if not directories_inside[directory] or is_link_outside(full_path, base_path):
-                    outside_paths.add(relative_path)
-                    continue
-                results[relative_path] = []
-            results[relative_path].append((line_number, content))
+            results.setdefault(relative_path, []).append((line_number, content))
         except (ValueError, IndexError):
             # Silently ignore lines that don't match the expected format
             # This can happen with summary lines or other tool-specific output

@@ -17,6 +17,10 @@ def is_path_within(path: str, base_path: str) -> bool:
     except (OSError, ValueError):
         return False
 
+    # realpath stops following links once the resolved path is too long, open() does not
+    if os.path.exists(path) and not _is_same_file(path, real_path):
+        return False
+
     # Compare whole path components: a plain string prefix check would
     # accept a sibling such as "<base>_other" reached through a symlink.
     try:
@@ -27,10 +31,10 @@ def is_path_within(path: str, base_path: str) -> bool:
         pass
 
     # On case-insensitive file systems a link may spell the root differently.
-    return any(_is_same_directory(parent, real_base) for parent in Path(real_path).parents)
+    return any(_is_same_file(str(parent), real_base) for parent in Path(real_path).parents)
 
 
-def _is_same_directory(path: Path, other: str) -> bool:
+def _is_same_file(path: str, other: str) -> bool:
     try:
         return os.path.samefile(path, other)
     except OSError:
