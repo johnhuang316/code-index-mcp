@@ -9,6 +9,7 @@ from typing import Dict, Any, Optional
 from pathlib import Path
 
 from ...project_settings import ProjectSettings
+from ...utils.validation import ValidationHelper
 
 
 class ProjectConfigTool:
@@ -200,19 +201,7 @@ class ProjectConfigTool:
         if not path or not path.strip():
             return "Project path cannot be empty"
 
-        try:
-            norm_path = os.path.normpath(path)
-            abs_path = os.path.abspath(norm_path)
-        except (OSError, ValueError) as e:
-            return f"Invalid path format: {str(e)}"
-
-        if not os.path.exists(abs_path):
-            return f"Path does not exist: {abs_path}"
-
-        if not os.path.isdir(abs_path):
-            return f"Path is not a directory: {abs_path}"
-
-        return None
+        return ValidationHelper.validate_directory_path(path)
 
     def normalize_project_path(self, path: str) -> str:
         """

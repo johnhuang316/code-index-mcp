@@ -10,7 +10,6 @@ to domain-specific services for business logic.
 
 # Standard library imports
 import argparse
-import inspect
 import logging
 import os
 import signal
@@ -21,13 +20,15 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from functools import wraps
-from typing import Any, Dict, List, Optional
+from typing import Any
 from urllib.parse import unquote
 
 # Third-party imports
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 # Local imports
+from .path_containment import ROOT_NOT_ALLOWED, is_allowed_root
 from .project_settings import ProjectSettings
 from .services import FileService, FileWatcherService, SearchService, SettingsService
 from .services.code_intelligence_service import CodeIntelligenceService
@@ -36,7 +37,7 @@ from .services.index_management_service import IndexManagementService
 from .services.project_management_service import ProjectManagementService
 from .services.settings_service import manage_temp_directory
 from .services.system_management_service import SystemManagementService
-from .utils import handle_mcp_tool_errors
+from .utils import ValidationHelper, handle_mcp_tool_errors
 
 # Concurrency control with FIFO queue for fair request ordering
 MAX_CONCURRENT_REQUESTS = 3
@@ -203,6 +204,8 @@ class _CLIConfig:
     file_watcher_enabled: bool | None = None
     additional_exclude_patterns: list[str] | None = None
     build_timeout: int | None = None
+    # Real paths a client may select as project root; None means no restriction.
+    allowed_roots: tuple[str, ...] | None = None
 
 
 class _BootstrapRequestContext:
@@ -323,8 +326,22 @@ async def indexer_lifespan(_server: FastMCP) -> AsyncIterator[CodeIndexerContext
             context.file_watcher_service.stop_monitoring()
 
 
+# HTTP clients must address the server by a local name. Clients leave the port
+# out of Host and Origin when it is 80.
+_LOCAL_HOSTS = ["127.0.0.1", "localhost", "[::1]"]
+_LOCAL_HOSTS += [f"{host}:*" for host in _LOCAL_HOSTS]
+
 # Create the MCP server with lifespan manager
-mcp = FastMCP("CodeIndexer", lifespan=indexer_lifespan, dependencies=["pathlib"])
+mcp = FastMCP(
+    "CodeIndexer",
+    lifespan=indexer_lifespan,
+    dependencies=["pathlib"],
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=_LOCAL_HOSTS,
+        allowed_origins=[f"http://{host}" for host in _LOCAL_HOSTS],
+    ),
+)
 
 # ----- RESOURCES -----
 
@@ -344,6 +361,8 @@ def get_file_content(file_path: str) -> str:
 @handle_mcp_tool_errors(return_type="str")
 def set_project_path(path: str, ctx: Context) -> str:
     """Set the base project path for indexing."""
+    if not is_allowed_root(path, _CLI_CONFIG.allowed_roots):
+        raise ValueError(ROOT_NOT_ALLOWED)
     return ProjectManagementService(ctx).initialize_project(path)
 
 
@@ -560,6 +579,37 @@ def _is_docker() -> bool:
         return False
 
 
+def _existing_directory(path: str) -> str:
+    """Argument type for options that name an existing directory."""
+    error = ValidationHelper.validate_directory_path(path)
+    if error:
+        raise argparse.ArgumentTypeError(error)
+    return path
+
+
+def _resolve_allowed_roots(args: argparse.Namespace) -> tuple[str, ...] | None:
+    """Return the real paths clients may select, or None when they are not restricted."""
+    if args.transport == "stdio":
+        if args.allowed_root:
+            print(
+                "WARNING: --allowed-root has no effect with the stdio transport.",
+                file=sys.stderr,
+            )
+        return None
+
+    roots = [path for path in (_CLI_CONFIG.project_path, *args.allowed_root) if path]
+    if not roots:
+        print(
+            "WARNING: no project path is configured, so any client that can reach this server "
+            "can select and read any directory this user can read. "
+            "Set --project-path or --allowed-root to restrict it.",
+            file=sys.stderr,
+        )
+        return None
+    # abspath first: the services also collapse ".." before following links
+    return tuple(os.path.realpath(os.path.abspath(path)) for path in roots)
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI arguments for the MCP server."""
     parser = argparse.ArgumentParser(description="Code Index MCP server")
@@ -567,6 +617,19 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--project-path",
         dest="project_path",
         help="Set the project path on startup (equivalent to calling set_project_path).",
+    )
+    parser.add_argument(
+        "--allowed-root",
+        dest="allowed_root",
+        action="append",
+        default=[],
+        type=_existing_directory,
+        metavar="DIR",
+        help=(
+            "Also let HTTP clients select DIR or its subdirectories as the project "
+            "(repeatable). HTTP clients are always limited to the configured project path "
+            "and these directories, if any are set. No effect with stdio."
+        ),
     )
     parser.add_argument(
         "--transport",
@@ -608,6 +671,7 @@ def main(argv: list[str] | None = None):
     # Store CLI configuration for lifespan bootstrap.
     # CLI --project-path takes precedence over PROJECT_PATH env var.
     _CLI_CONFIG.project_path = args.project_path or os.environ.get("PROJECT_PATH") or None
+    _CLI_CONFIG.allowed_roots = _resolve_allowed_roots(args)
 
     # Read FILE_WATCHER_ENABLED from env (only when not already set via CLI).
     file_watcher_env = os.environ.get("FILE_WATCHER_ENABLED", "").strip().lower()
@@ -717,7 +781,9 @@ def main(argv: list[str] | None = None):
             starlette_app = mcp.streamable_http_app()
 
         # Add project context middleware for per-project manager isolation
-        starlette_app.add_middleware(ProjectContextMiddleware)
+        starlette_app.add_middleware(
+            ProjectContextMiddleware, allowed_roots=_CLI_CONFIG.allowed_roots
+        )
         logger.info("Added ProjectContextMiddleware for per-project isolation")
 
         # Run with uvicorn

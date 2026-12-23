@@ -6,7 +6,12 @@ Kept free of package imports so services, indexing and search can all use it.
 
 import os
 from pathlib import Path
-from typing import Iterator, List, Tuple
+from typing import Iterator, List, Optional, Tuple
+
+ROOT_NOT_ALLOWED = (
+    "Project path is not allowed by this server. "
+    "The server operator can allow more directories with --allowed-root."
+)
 
 
 def is_path_within(path: str, base_path: str) -> bool:
@@ -30,8 +35,24 @@ def is_path_within(path: str, base_path: str) -> bool:
         # Paths on different drives (Windows) cannot share a common path
         pass
 
-    # On case-insensitive file systems a link may spell the root differently.
-    return any(_is_same_file(str(parent), real_base) for parent in Path(real_path).parents)
+    # On case-insensitive file systems a path may spell the root differently.
+    real = Path(real_path)
+    return any(_is_same_file(str(candidate), real_base) for candidate in (real, *real.parents))
+
+
+def is_allowed_root(path: str, allowed_roots: Optional[Tuple[str, ...]]) -> bool:
+    """
+    Return True if a client may select path as its project root.
+
+    allowed_roots is None when the server does not restrict roots.
+    """
+    if allowed_roots is None:
+        return True
+    # Services collapse ".." without following links, so the directory checked
+    # here could differ from the one used later.
+    if ".." in Path(path).parts:
+        return False
+    return any(is_path_within(path, root) for root in allowed_roots)
 
 
 def _is_same_file(path: str, other: str) -> bool:

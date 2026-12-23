@@ -18,12 +18,16 @@ from mcp.client.streamable_http import streamablehttp_client
 
 import code_index_mcp
 from code_index_mcp import path_containment
-from code_index_mcp.server import main
+from code_index_mcp.server import _parse_args, _resolve_allowed_roots, main
+from code_index_mcp.server import mcp as server_app
 
 pytestmark = pytest.mark.filterwarnings("ignore:Use `streamable_http_client`:DeprecationWarning")
 
 HEADER = "Mcp-Project-Path"
-REFUSED = "Project path is not allowed by this server"
+REFUSED = (
+    "Project path is not allowed by this server. "
+    "The server operator can allow more directories with --allowed-root."
+)
 WARNING = "WARNING: "
 HTTP_TRANSPORTS = ["sse", "streamable-http"]
 INITIALIZE = {
@@ -38,7 +42,7 @@ INITIALIZE = {
 }
 
 # Every directory holds an id.txt naming it, so a read shows which root is in use.
-DIRECTORIES = ["proj", "proj/sub", "proj_other", "extra", "extra_two", "elsewhere"]
+DIRECTORIES = ["proj", "proj/sub", "proj_other", "sub", "extra", "extra_two", "elsewhere"]
 
 # Server arguments per configuration; {name} is a path inside the test tree.
 CONFIGURATIONS = {
@@ -50,6 +54,7 @@ CONFIGURATIONS = {
     "allowed_root_only": ["--allowed-root", "{extra}"],
     "nothing": [],
     "linked_root": ["--project-path", "{root_link}"],
+    "dotted_project": ["--project-path", "{proj}/escape/../sub"],
 }
 
 OUTSIDE_PROJ = {
@@ -141,9 +146,10 @@ async def _session(server, headers=None):
         client = sse_client(server.url + "/sse", headers=headers)
     else:
         client = streamablehttp_client(server.url + "/mcp", headers=headers)
-    async with client as streams, ClientSession(streams[0], streams[1]) as session:
-        await session.initialize()
-        yield session
+    with anyio.fail_after(60):
+        async with client as streams, ClientSession(streams[0], streams[1]) as session:
+            await session.initialize()
+            yield session
 
 
 async def _current_root(session):
@@ -209,35 +215,26 @@ def _later_request(server, headers):
 
 
 @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
-@pytest.mark.parametrize("configuration", ["configured", "from_env"])
 @pytest.mark.parametrize("path, root", [("proj", "proj"), ("proj/sub", "proj/sub"), ("root_link", "proj")])
-def test_paths_inside_configured_project_can_be_selected(
-    serve, tree, transport, configuration, path, root
-):
-    server = serve(transport, configuration)
+def test_paths_inside_configured_project_can_be_selected(serve, tree, transport, path, root):
+    server = serve(transport, "configured")
     assert _root_of_new_session(server, {HEADER: str(tree / path)}) == root
     assert _root_after_select(server, tree / path) == root
 
 
 @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
-@pytest.mark.parametrize("configuration", ["configured", "from_env"])
 @pytest.mark.parametrize("template", OUTSIDE_PROJ.values(), ids=OUTSIDE_PROJ.keys())
-def test_header_outside_configured_project_is_refused(serve, tree, transport, configuration, template):
-    server = serve(transport, configuration)
+def test_header_outside_configured_project_is_refused(serve, tree, transport, template):
+    server = serve(transport, "configured")
     headers = {HEADER: template.format(tree=tree)}
-    for status, body in (_open_session(server, headers), _later_request(server, headers)):
-        assert status == 403
-        assert body.startswith(REFUSED)
-        assert str(tree) not in body
+    assert _open_session(server, headers) == (403, REFUSED)
+    assert _later_request(server, headers) == (403, REFUSED)
 
 
 @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
-@pytest.mark.parametrize("configuration", ["configured", "from_env"])
 @pytest.mark.parametrize("template", OUTSIDE_PROJ.values(), ids=OUTSIDE_PROJ.keys())
-def test_tool_path_outside_configured_project_is_refused(
-    serve, tree, transport, configuration, template
-):
-    server = serve(transport, configuration)
+def test_tool_path_outside_configured_project_is_refused(serve, tree, transport, template):
+    server = serve(transport, "configured")
 
     async def run():
         async with _session(server) as session:
@@ -246,17 +243,16 @@ def test_tool_path_outside_configured_project_is_refused(
 
     is_error, text, root = anyio.run(run)
     assert is_error
-    assert REFUSED in text
-    assert str(tree) not in text
+    assert text == f"Error executing tool set_project_path: Error: {REFUSED}"
     assert root == "proj"
 
 
 @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
-def test_refusals_do_not_depend_on_the_path(serve, tree, transport):
-    server = serve(transport, "configured")
-    paths = [template.format(tree=tree) for template in OUTSIDE_PROJ.values()]
-    assert len({_open_session(server, {HEADER: path}) for path in paths}) == 1
-    assert len({_refusal(server, path) for path in paths}) == 1
+def test_project_path_from_environment_restricts_roots(serve, tree, transport):
+    server = serve(transport, "from_env")
+    assert _root_after_select(server, tree / "proj" / "sub") == "proj/sub"
+    assert _open_session(server, {HEADER: str(tree / "elsewhere")}) == (403, REFUSED)
+    assert REFUSED in _refusal(server, tree / "elsewhere")
 
 
 @pytest.mark.parametrize("transport", HTTP_TRANSPORTS)
@@ -349,6 +345,23 @@ def test_symlinked_project_allows_its_real_directory_only(serve, tree, transport
         assert REFUSED in _refusal(server, tree / path)
 
 
+def test_allowed_roots_are_fixed_at_startup(tree, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(tree / "extra", target_is_directory=True)
+    roots = _resolve_allowed_roots(_parse_args(["--transport", "sse", "--allowed-root", str(link)]))
+    link.unlink()
+    link.symlink_to(tree / "elsewhere", target_is_directory=True)
+    assert path_containment.is_allowed_root(str(tree / "extra"), roots)
+    assert not path_containment.is_allowed_root(str(tree / "elsewhere"), roots)
+
+
+def test_dotted_project_path_allows_the_directory_in_use(serve, tree):
+    # The server collapses "escape/.." and uses proj/sub; following the link would give "sub".
+    server = serve("streamable-http", "dotted_project")
+    assert _root_of_new_session(server) == "proj/sub"
+    assert _root_of_new_session(server, {HEADER: str(tree / "proj" / "sub")}) == "proj/sub"
+
+
 def test_root_spelled_in_other_case_is_allowed(tmp_path):
     root = tmp_path / "proj"
     root.mkdir()
@@ -385,9 +398,7 @@ def test_only_local_host_and_origin_are_accepted(serve, transport, headers, stat
 
 def test_host_check_does_not_rely_on_the_sdk_default():
     # Without explicit settings the SDK switches the check off for any other bind address.
-    from code_index_mcp.server import mcp
-
-    security = mcp.settings.transport_security
+    security = server_app.settings.transport_security
     assert security.enable_dns_rebinding_protection
     assert "localhost" in security.allowed_hosts
 
