@@ -239,6 +239,162 @@ def test_git_grep_omits_tracked_directory_replaced_by_link(project, outside):
     assert _search_files(project, GrepStrategy()) == {"main.py"}
 
 
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+posix_names = pytest.mark.skipif(os.name == "nt", reason="names are not valid on Windows")
+
+
+def _git_project(tmp_path, files, config=()):
+    """Create a git repository tracking files, given as {relative path: bytes}."""
+    project = tmp_path / "repo"
+    for name, content in files.items():
+        path = os.path.join(os.fsencode(project), os.fsencode(name))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as handle:
+            handle.write(content)
+    subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+    for key, value in config:
+        subprocess.run(["git", "config", key, value], cwd=project, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=project, check=True)
+    return project
+
+
+def _grep(project, **options):
+    response = SearchService(_ctx(project, GrepStrategy())).search_code(
+        "MARKER", max_results=None, **options
+    )
+    json.dumps(response, ensure_ascii=False).encode("utf-8")
+    assert response["pagination"]["total_matches"] == len(response["results"])
+    return [(match["file"], match["line"], match["text"]) for match in response["results"]]
+
+
+# The reviewer-reported names, then names that imitate other parts of the output.
+REPLACED_DIRECTORIES = [
+    "pkg", "資料", 'q"x', "d:1:x", "release-2024-q1", "a\\b", "x\ny", "--\nfoo",
+]
+
+
+@needs_git
+@posix_names
+@pytest.mark.parametrize("context_lines", [0, 1])
+@pytest.mark.parametrize("config", [(), (("color.ui", "always"),), (("grep.column", "true"),)])
+@pytest.mark.parametrize("name", REPLACED_DIRECTORIES)
+def test_git_grep_omits_replaced_directory_with_any_name(tmp_path, name, config, context_lines):
+    project = _git_project(
+        tmp_path, {"in.py": b"MARKER in\n", f"{name}/s.py": b"MARKER tracked\n"}, config
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.py").write_bytes(b"before OUTSIDE\nMARKER OUTSIDE\rx:5:MARKER OUTSIDE\nafter\n")
+    shutil.rmtree(project / name)
+    _symlink(outside, project / name)
+    assert _grep(project, context_lines=context_lines) == [("in.py", 1, "MARKER in")]
+
+
+@needs_git
+@posix_names
+def test_git_grep_omits_name_that_may_be_a_separator_and_a_replaced_directory(tmp_path):
+    # "--\nfoo/s.py" is either that file, or a group separator followed by "foo/s.py".
+    project = _git_project(
+        tmp_path,
+        {"a.py": b"MARKER a\n", "foo/s.py": b"MARKER foo\n", "--\nfoo/s.py": b"MARKER odd\n"},
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.py").write_bytes(b"MARKER OUTSIDE\n")
+    shutil.rmtree(project / "foo")
+    _symlink(outside, project / "foo")
+    assert "OUTSIDE" not in str(_grep(project, context_lines=1))
+
+
+@needs_git
+@pytest.mark.parametrize("config", [(), (("color.ui", "always"),), (("grep.column", "true"),)])
+def test_git_grep_returns_ordinary_files_with_their_real_names(tmp_path, config):
+    project = _git_project(
+        tmp_path,
+        {
+            "資料/說明.py": b"MARKER one\r\n",
+            "release-2024-q1/a.py": b"x: y: z\nMARKER two: b: c\nlast\n",
+            "main.py": b"1\n2\n3\nMARKER three",
+        },
+        config,
+    )
+    assert _grep(project) == [
+        ("main.py", 4, "MARKER three"),
+        ("release-2024-q1/a.py", 2, "MARKER two: b: c"),
+        ("資料/說明.py", 1, "MARKER one"),
+    ]
+    assert _grep(project, context_lines=1) == [
+        ("main.py", 3, "3"),
+        ("main.py", 4, "MARKER three"),
+        ("release-2024-q1/a.py", 1, "x: y: z"),
+        ("release-2024-q1/a.py", 2, "MARKER two: b: c"),
+        ("release-2024-q1/a.py", 3, "last"),
+        ("資料/說明.py", 1, "MARKER one"),
+    ]
+
+
+@needs_git
+@pytest.mark.parametrize("context_lines", [0, 1])
+def test_git_grep_survives_binary_notices_and_odd_bytes(tmp_path, context_lines):
+    project = _git_project(
+        tmp_path,
+        {
+            ".gitattributes": b"text.dat diff\n",
+            "a.bin": b"MARKER \0 binary\n",
+            "b-1-c.bin": b"MARKER \0 binary\n",
+            "main.py": b"MARKER \xff\xfe\n",
+            "text.dat": b"MARKER \0 nul\n",
+            "z.bin": b"MARKER \0 binary\n",
+        },
+    )
+    assert _grep(project, context_lines=context_lines) == [
+        ("main.py", 1, "MARKER \ufffd\ufffd"),
+        ("text.dat", 1, "MARKER \0 nul"),
+    ]
+
+
+@needs_git
+@posix_names
+def test_git_grep_handles_file_names_that_are_not_utf8(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.py").write_bytes(b"MARKER OUTSIDE\n")
+    replaced = os.fsdecode(b"bad\xff")
+    try:
+        project = _git_project(
+            tmp_path,
+            {f"{replaced}/s.py": b"MARKER tracked\n", os.fsdecode(b"ok\xff.py"): b"MARKER in\n"},
+        )
+    except OSError:
+        pytest.skip("file system only accepts UTF-8 names")
+    shutil.rmtree(project / replaced)
+    _symlink(outside, project / replaced)
+    assert [match[1:] for match in _grep(project)] == [(1, "MARKER in")]
+
+
+def _grep_follows_links_on_request():
+    if shutil.which("grep") is None:
+        return False
+    version = subprocess.run(["grep", "--version"], capture_output=True, check=False)
+    return b"BSD" in version.stdout
+
+
+@pytest.mark.skipif(not _grep_follows_links_on_request(), reason="needs BSD grep")
+@pytest.mark.parametrize("context_lines", [0, 1])
+def test_grep_omits_links_followed_by_user_options(tmp_path, monkeypatch, context_lines):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.py").write_bytes(b"before OUTSIDE\nMARKER OUTSIDE\rx:5:MARKER OUTSIDE\nafter\n")
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "in.py").write_bytes(b"MARKER in\n")
+    for name in REPLACED_DIRECTORIES:
+        _symlink(outside, project / name)
+        _symlink(outside / "s.py", project / f"{name.replace('/', '')}.py")
+    monkeypatch.setenv("GREP_OPTIONS", "-S")
+    assert _grep(project, context_lines=context_lines) == [("./in.py", 1, "MARKER in")]
+
+
 def test_search_output_omits_files_outside_root(project):
     output = "./escape.py:2:MARKER outside\n./alias.py:2:MARKER inside\n./escape.py-3-context\n"
     assert parse_search_output(output, str(project)) == {"./alias.py": [(2, "MARKER inside")]}
