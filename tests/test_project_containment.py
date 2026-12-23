@@ -85,6 +85,25 @@ def test_file_resource_denies_parent_of_self_link(project, tmp_path):
         FileService(_ctx(project)).get_file_content("self/../sibling.txt")
 
 
+@pytest.mark.skipif(not hasattr(os, "pathconf"), reason="needs PATH_MAX")
+@pytest.mark.parametrize("tail", ["exit/sibling.txt", "exit/../{parent}/sibling.txt"])
+def test_file_resource_denies_link_too_deep_to_resolve(project, tmp_path, monkeypatch, tail):
+    # realpath stops following links once the resolved path exceeds PATH_MAX; open() does not.
+    (tmp_path / "sibling.txt").write_text("MARKER outside\n")
+    segment = "d" * 200
+    depth = os.pathconf(project, "PC_PATH_MAX") // len(segment) + 1
+    monkeypatch.chdir(project)
+    for _ in range(depth):
+        os.mkdir(segment)
+        _symlink(segment, "s")
+        os.chdir("s")
+    _symlink(tmp_path, "exit")
+    path = "s/" * depth + tail.format(parent=tmp_path.name)
+    assert (project / path).read_text() == "MARKER outside\n"
+    with pytest.raises(ValueError, match="Access denied"):
+        FileService(_ctx(project)).get_file_content(path)
+
+
 def test_file_resource_reads_through_symlinked_root(project, tmp_path):
     _symlink(project, tmp_path / "root_link")
     assert FileService(_ctx(tmp_path / "root_link")).get_file_content("alias.py") == INSIDE
@@ -221,7 +240,6 @@ def test_git_grep_omits_tracked_directory_replaced_by_link(project, outside):
 
 
 def test_search_output_omits_files_outside_root(project):
-    # BusyBox "grep -r" reads linked files.
     output = "./escape.py:2:MARKER outside\n./alias.py:2:MARKER inside\n./escape.py-3-context\n"
     assert parse_search_output(output, str(project)) == {"./alias.py": [(2, "MARKER inside")]}
 
