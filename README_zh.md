@@ -84,6 +84,27 @@ Linux 與 macOS 預設會提供 `HOME` 與 XDG 路徑，因此通常不需要額
 完整的環境變數清單請參考 [`uv` 環境變數說明](https://docs.astral.sh/uv/reference/environment/)（包含 `HOME`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、`APPDATA` 等）。
 
 
+### 透過 HTTP 執行
+
+預設的傳輸方式是 `stdio`。若要透過 HTTP 提供服務，請選擇 `streamable-http`
+（`http://127.0.0.1:8000/mcp`）或 `sse`（`http://127.0.0.1:8000/sse`）：
+
+```bash
+uvx code-index-mcp --transport streamable-http --port 8000 \
+  --project-path /path/to/repo \
+  --allowed-root /path/to/another-repo
+```
+
+- **客戶端可以開啟的專案**：只有 `--project-path`（或 `PROJECT_PATH`）指定的目錄及其子目錄。
+  要允許其他目錄，請加上 `--allowed-root`，可重複使用。對其他目錄呼叫 `set_project_path` 會回傳錯誤。
+  這些選項不會限制 `stdio`。
+- **啟動警告**：如果專案路徑和 `--allowed-root` 都沒有設定，客戶端可以開啟伺服器使用者能讀取的任何目錄，
+  伺服器會在啟動時顯示警告。
+- **沒有登入機制**：請勿將連接埠開放給不受信任的網路。使用 Docker 時，請只發布到本機，例如
+  `-p 127.0.0.1:8000:8000`。
+- **連線位址**：客戶端必須連線到 `localhost`、`127.0.0.1` 或 `[::1]`。使用其他主機名稱或 IP 位址的請求會被拒絕，並回傳 HTTP 421。
+
+
 ## 典型使用場景
 
 **程式碼審查**：「找出所有使用舊 API 的地方」  

@@ -87,6 +87,27 @@ Linux と macOS では OS が `HOME` や XDG 系のパスを標準で公開し�
 環境変数の一覧は [`uv` の環境変数リファレンス](https://docs.astral.sh/uv/reference/environment/)（`HOME`、`XDG_CACHE_HOME`、`XDG_CONFIG_HOME`、`APPDATA` など）を参照してください。
 
 
+### HTTP での実行
+
+既定のトランスポートは `stdio` です。HTTP で提供する場合は、`streamable-http`
+（`http://127.0.0.1:8000/mcp`）または `sse`（`http://127.0.0.1:8000/sse`）を選択してください。
+
+```bash
+uvx code-index-mcp --transport streamable-http --port 8000 \
+  --project-path /path/to/repo \
+  --allowed-root /path/to/another-repo
+```
+
+- **クライアントが開けるプロジェクト**：`--project-path`（または `PROJECT_PATH`）で指定したディレクトリと、そのサブディレクトリだけです。
+  ほかのディレクトリも許可するには `--allowed-root` を追加します（複数回指定できます）。それ以外のディレクトリを `set_project_path` に渡すとエラーになります。
+  これらのオプションは `stdio` を制限しません。
+- **起動時の警告**：プロジェクトパスも `--allowed-root` も指定しない場合、クライアントはサーバーの実行ユーザーが読み取れるすべてのディレクトリを開けます。
+  このとき、サーバーは起動時に警告を表示します。
+- **ログイン機能はありません**：信頼できないネットワークにポートを公開しないでください。Docker では
+  `-p 127.0.0.1:8000:8000` のように、ローカルマシンにだけ公開してください。
+- **接続先**：クライアントは `localhost`、`127.0.0.1`、`[::1]` のいずれかに接続してください。ほかのホスト名や IP アドレスを使ったリクエストは HTTP 421 で拒否されます。
+
+
 ## 一般的な使用ケース
 
 **コードレビュー**：「旧いAPIを使用しているすべての箇所を検索」  

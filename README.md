@@ -103,6 +103,27 @@ Add overrides only if you run the CLI inside a restricted container.
 When sharing the manifests, remind consumers to supply `--project-path` (or to call
 `set_project_path`) so the server indexes the intended repository.
 
+### Running over HTTP
+
+The default transport is `stdio`. To serve clients over HTTP, choose `streamable-http`
+(`http://127.0.0.1:8000/mcp`) or `sse` (`http://127.0.0.1:8000/sse`):
+
+```bash
+uvx code-index-mcp --transport streamable-http --port 8000 \
+  --project-path /path/to/repo \
+  --allowed-root /path/to/another-repo
+```
+
+- **Which projects clients can open:** only the directory from `--project-path` (or `PROJECT_PATH`)
+  and its subdirectories. To allow more directories, add `--allowed-root`; you can repeat it.
+  `set_project_path` returns an error for any other directory. These options do not restrict `stdio`.
+- **Startup warning:** if you set neither a project path nor `--allowed-root`, clients can open any
+  directory the server's user can read, and the server prints a warning when it starts.
+- **There is no login:** do not expose the port to untrusted networks. With Docker, publish it to
+  the local machine only, for example `-p 127.0.0.1:8000:8000`.
+- **Address:** clients must connect to `localhost`, `127.0.0.1` or `[::1]`. Requests that use another
+  host name or IP address are refused with HTTP 421.
+
 ## Typical Use Cases
 
 **Code Review**: "Find all places using the old API"  

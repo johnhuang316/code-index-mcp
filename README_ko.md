@@ -86,6 +86,27 @@ Linux와 macOS는 운영체제가 `HOME`과 XDG 경로를 기본으로 제공하
 환경 변수 전체 목록은 [`uv` 환경 변수 문서](https://docs.astral.sh/uv/reference/environment/) (`HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`, `APPDATA` 등)를 참고하세요.
 
 
+### HTTP로 실행하기
+
+기본 전송 방식은 `stdio`입니다. HTTP로 제공하려면 `streamable-http`
+(`http://127.0.0.1:8000/mcp`) 또는 `sse` (`http://127.0.0.1:8000/sse`)를 선택하세요.
+
+```bash
+uvx code-index-mcp --transport streamable-http --port 8000 \
+  --project-path /path/to/repo \
+  --allowed-root /path/to/another-repo
+```
+
+- **클라이언트가 열 수 있는 프로젝트:** `--project-path`(또는 `PROJECT_PATH`)로 지정한 디렉터리와 그 하위 디렉터리뿐입니다.
+  다른 디렉터리도 허용하려면 `--allowed-root`를 추가하세요. 여러 번 지정할 수 있습니다. 그 밖의 디렉터리를 `set_project_path`에 전달하면 오류가 반환됩니다.
+  이 옵션들은 `stdio`를 제한하지 않습니다.
+- **시작 경고:** 프로젝트 경로와 `--allowed-root`를 모두 지정하지 않으면 클라이언트는 서버 실행 사용자가 읽을 수 있는 모든 디렉터리를 열 수 있으며,
+  서버는 시작할 때 경고를 출력합니다.
+- **로그인 기능이 없습니다:** 신뢰할 수 없는 네트워크에 포트를 공개하지 마세요. Docker에서는
+  `-p 127.0.0.1:8000:8000`처럼 로컬 컴퓨터에만 공개하세요.
+- **접속 주소:** 클라이언트는 `localhost`, `127.0.0.1`, `[::1]` 중 하나로 접속해야 합니다. 다른 호스트 이름이나 IP 주소를 사용한 요청은 HTTP 421로 거부됩니다.
+
+
 ## 대표 사용 사례
 
 **코드 리뷰:** "예전 API를 사용하는 부분을 모두 찾아줘"
