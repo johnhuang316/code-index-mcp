@@ -191,3 +191,28 @@ def test_ag_build_exclude_args():
     strategy = AgStrategy()
     args = strategy.build_exclude_args(["logs/", "*.tmp"])
     assert args == ['--ignore', 'logs', '--ignore', '*.tmp']
+
+
+def test_parse_search_output_context_lines_with_colons(tmp_path):
+    """Context lines whose code contains multiple colons must still parse cleanly."""
+    from code_index_mcp.search.base import parse_search_output
+
+    (tmp_path / "a.py").write_text("x\n", encoding="utf-8")
+    hyphen_file = tmp_path / "foo-1-bar.py"
+    hyphen_file.write_text("x\n", encoding="utf-8")
+
+    output = (
+        'a.py-1-url = "http://localhost:8080"\n'
+        "a.py-2-10:20:30\n"
+        "a.py:3:match\n"
+        "foo-1-bar.py:10:x = a-2-b\n"
+    )
+    parsed = parse_search_output(output, str(tmp_path))
+
+    assert parsed["a.py"] == [
+        (1, 'url = "http://localhost:8080"'),
+        (2, "10:20:30"),
+        (3, "match"),
+    ]
+    assert parsed["foo-1-bar.py"] == [(10, "x = a-2-b")]
+    assert "a.py-2-10" not in parsed
