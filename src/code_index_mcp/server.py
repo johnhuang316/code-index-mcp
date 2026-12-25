@@ -537,10 +537,10 @@ def get_file_watcher_status(ctx: Context) -> dict[str, Any]:
 @handle_mcp_tool_errors(return_type="str")
 def configure_file_watcher(
     ctx: Context,
-    enabled: bool = None,
-    debounce_seconds: float = None,
-    additional_exclude_patterns: list = None,
-    observer_type: str = None,
+    enabled: bool | None = None,
+    debounce_seconds: float | None = None,
+    additional_exclude_patterns: list | None = None,
+    observer_type: str | None = None,
 ) -> str:
     """Configure file watcher service settings.
 
