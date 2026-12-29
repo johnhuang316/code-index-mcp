@@ -140,7 +140,9 @@ class GrepStrategy(SearchStrategy):
         use_git = self._is_git_repo(base_path)
 
         if use_git:
-            cmd = ['git', 'grep', '-n', '-z', '--no-color']
+            # Search newly created files as well as tracked files, excluding
+            # ignored untracked files just like the other search backends.
+            cmd = ['git', 'grep', '-n', '-z', '--no-color', '--untracked', '--exclude-standard']
         else:
             cmd = ['grep', '-r', '-n', '--null', '--color=never']
 
