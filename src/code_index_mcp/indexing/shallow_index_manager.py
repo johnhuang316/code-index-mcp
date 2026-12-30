@@ -163,6 +163,11 @@ class ShallowIndexManager:
             c = pattern[i]
             if c == '*':
                 if i + 1 < len(pattern) and pattern[i + 1] == '*':
+                    if pattern[i + 2:i + 3] == '/' and (i == 0 or pattern[i - 1] == '/'):
+                        # A whole `**/` segment also matches zero directories.
+                        out.append('(?:.*/)?')
+                        i += 3
+                        continue
                     out.append('.*')
                     i += 2
                     continue
